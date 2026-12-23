@@ -1,25 +1,17 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { handleAuthCallback, logout, refreshSession, getUser } from '@netlify/identity'
 import type { All, Doc, Entity, Field, FileInfo, Kind, Member } from '../shared'
 import { MAX_FILE } from '../shared'
 import { api, ApiError, clearCache, download, upload } from './api'
 import { Auth, type AuthMode } from './Auth'
+import { Import } from './Import'
 import { KINDS, KIND_ORDER } from './kinds'
+import { go, Link } from './nav'
 import { canShare, makeZip, mergePdf, save, share } from './pack'
 import { Confirm, CopyField, Due, Form, Sheet } from './ui'
 import { daysUntil, fold, safeName, sizeText, uniqueNames } from './util'
 
 type Gate = { mode: AuthMode; at?: number; token?: string; note?: string }
-const go = (path: string) => { history.pushState(null, '', path); dispatchEvent(new PopStateEvent('popstate')); scrollTo(0, 0) }
-
-function Link({ to, children, className }: { to: string; children: ReactNode; className?: string }) {
-  return (
-    <a href={to} className={className} onClick={(e) => {
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return
-      e.preventDefault(); go(to)
-    }}>{children}</a>
-  )
-}
 
 export function App() {
   const [data, setData] = useState<All | null>(null)
@@ -88,6 +80,7 @@ export function App() {
         {entity ? <EntityPage key={entity.id} entity={entity} {...ctx} />
           : doc ? <DocPage key={doc.id} doc={doc} {...ctx} />
           : page === 'familia' && data.me.owner ? <Family />
+          : page === 'importar' ? <Import data={data} load={load} />
           : page ? <><h1>Não encontrado</h1><p>Este item pode ter sido excluído.</p><Link to="/">Voltar ao início</Link></>
           : <Home {...ctx} />}
       </main>
@@ -156,6 +149,7 @@ function Home(ctx: Ctx) {
             return list.length > 0 && <section key={k}><h2>{KINDS[k].many}</h2><ul className="folders">{list.map((e) => <Folder key={e.id} e={e} data={data} />)}</ul></section>
           })}
           <section><h2>Nova pasta</h2><div className="row">{KIND_ORDER.map((k) => <button key={k} onClick={() => setAdding(k)}>{KINDS[k].one}</button>)}</div></section>
+          <section><h2>Já tem os arquivos?</h2><div className="row"><button onClick={() => go('/importar')}>Importar vários arquivos</button></div></section>
         </>
       )}
       {adding && <EntityForm kind={adding} onClose={() => setAdding(null)} onSaved={async (id) => { await load(); go(`/pasta/${id}`) }} />}
