@@ -9,7 +9,7 @@ import { canShare, makeZip, mergePdf, save, share } from './pack'
 import { Confirm, CopyField, Due, Form, Sheet } from './ui'
 import { daysUntil, fold, safeName, sizeText, uniqueNames } from './util'
 
-type Gate = { mode: AuthMode; token?: string; note?: string }
+type Gate = { mode: AuthMode; at?: number; token?: string; note?: string }
 const go = (path: string) => { history.pushState(null, '', path); dispatchEvent(new PopStateEvent('popstate')); scrollTo(0, 0) }
 
 function Link({ to, children, className }: { to: string; children: ReactNode; className?: string }) {
@@ -29,7 +29,7 @@ export function App() {
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [sending, setSending] = useState(false)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (justLoggedIn = false) => {
     setError('')
     try {
       const all = await api<All>('GET', 'all')
@@ -37,7 +37,7 @@ export function App() {
       setPicked((p) => new Set([...p].filter((id) => all.documents.some((d) => d.id === id))))
     } catch (e) {
       const x = e as ApiError
-      if (x.status === 401) { setData(null); setGate({ mode: 'login' }) }
+      if (x.status === 401) { setData(null); setGate({ mode: 'login', at: Date.now(), note: justLoggedIn ? 'Sua senha foi aceita, mas o servidor não reconheceu a sessão. Tente de novo em instantes.' : undefined }) }
       else if (x.status === 403) { setData(null); setGate({ mode: 'login', note: x.message }) }
       else setError(x.message)
     }
@@ -70,8 +70,8 @@ export function App() {
   }
   const toggle = (id: string) => setPicked((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
 
-  if (gate) return <Auth key={gate.mode} initial={gate.mode} token={gate.token} note={gate.note} onDone={() => { history.replaceState(null, '', '/'); setPath('/'); load() }} />
-  if (!data) return <main className="auth">{error ? <><p className="error" role="alert">{error}</p><button className="primary" onClick={load}>Tentar de novo</button></> : <p className="muted">Abrindo a pasta…</p>}</main>
+  if (gate) return <Auth key={gate.mode + (gate.at ?? '')} initial={gate.mode} token={gate.token} note={gate.note} onDone={() => { history.replaceState(null, '', '/'); setPath('/'); load(true) }} />
+  if (!data) return <main className="auth">{error ? <><p className="error" role="alert">{error}</p><button className="primary" onClick={() => load()}>Tentar de novo</button></> : <p className="muted">Abrindo a pasta…</p>}</main>
 
   const [, page, id] = path.split('/')
   const entity = page === 'pasta' ? data.entities.find((e) => e.id === id) : undefined
