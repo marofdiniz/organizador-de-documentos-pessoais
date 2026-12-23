@@ -4,11 +4,13 @@ import { api, ApiError, upload } from './api'
 import { guessFolders, guessTitle, rejectReason, type NewFolder } from './guess'
 import { KINDS, KIND_ORDER } from './kinds'
 import { guard, Link } from './nav'
+import { expand, type Picked } from './pick'
 import { fold } from './util'
+
+const IPHONE = /iPhone|iPad/.test(navigator.userAgent)
 
 type Row = { key: string; file: File; path: string; folder: string; title: string; expires: string; include: boolean; error: string }
 const base = (n: string) => fold(n.replace(/\.[^.]+$/, ''))
-const pathOf = (f: File) => f.webkitRelativePath || f.name
 const same = (a: string, b: string) => fold(a.trim()) === fold(b.trim())
 
 function Thumb({ file }: { file: File }) {
@@ -31,6 +33,8 @@ export function Import({ data, load }: { data: All; load: () => Promise<void> })
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [saved, setSaved] = useState(0)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [reading, setReading] = useState(false)
   // O que já foi criado nesta importação: tentar de novo não pode duplicar.
   const made = useRef({ folders: new Map<string, string>(), docs: new Map<string, string>() })
   const seq = useRef(0)
@@ -50,23 +54,41 @@ export function Import({ data, load }: { data: All; load: () => Promise<void> })
   const existingDoc = (r: Row) => data.documents.find((d) => d.entity_id === r.folder && same(d.title, r.title))
   const alreadyIn = (r: Row) => { const d = existingDoc(r); return !!d && data.files.some((f) => f.document_id === d.id && base(f.name) === base(r.file.name)) }
 
-  function add(list: FileList | null) {
-    const out: string[] = [], files: File[] = []
-    for (const f of list ?? []) {
+  async function choose(input: HTMLInputElement) {
+    const list = [...(input.files ?? [])]
+    setError(''); setNotice(''); setSaved(0); setReading(true)
+    try { add(await expand(list)) }
+    catch (e) { setError((e as Error).message) }
+    finally { input.value = ''; setReading(false) }
+  }
+
+  function add(list: Picked[]) {
+    const out: string[] = []
+    let files: Picked[] = []
+    let listed = 0
+    for (const x of list) {
       // Pastas ocultas (ex.: .git) também ficam de fora.
-      const why = /(^|\/)\./.test(pathOf(f)) ? null : rejectReason(f, MAX_FILE)
-      if (why) out.push(`${pathOf(f)}: ${why}`)
-      else if (why === '' && !rows.some((r) => r.path === pathOf(f) && r.file.size === f.size)) files.push(f)
+      const why = /(^|\/)\./.test(x.path) ? null : rejectReason(x.file, MAX_FILE)
+      if (why) out.push(`${x.path}: ${why}`)
+      else if (why === '') {
+        if (rows.some((r) => r.path === x.path && r.file.size === x.file.size)) listed++
+        else files.push(x)
+      }
     }
-    files.sort((a, b) => pathOf(a).localeCompare(pathOf(b), 'pt-BR', { numeric: true }))
+    files = files.sort((a, b) => a.path.localeCompare(b.path, 'pt-BR', { numeric: true }))
     const known = [...data.entities.map((e) => ({ key: e.id, name: e.name })), ...folders]
-    const g = guessFolders(files.map(pathOf), known)
-    setFolders([...folders, ...g.created])
-    setRows([...rows, ...files.map((file, i) => {
-      const r: Row = { key: String(++seq.current), file, path: pathOf(file), folder: g.chosen[i], title: guessTitle(pathOf(file)), expires: '', include: true, error: '' }
+    const g = guessFolders(files.map((x) => x.path), known)
+    const fresh = files.map(({ file, path }, i) => {
+      const r: Row = { key: String(++seq.current), file, path, folder: g.chosen[i], title: guessTitle(path), expires: '', include: true, error: '' }
       return { ...r, include: !alreadyIn(r) }
-    })])
-    setSkipped(out); setSaved(0); setError('')
+    })
+    setFolders([...folders, ...g.created])
+    setRows([...rows, ...fresh])
+    setSkipped(out)
+    // Nunca deixar a escolha sem resposta.
+    if (!list.length) setNotice(`O aparelho não entregou nenhum arquivo. A pasta pode estar vazia ou ainda não ter sido baixada.${IPHONE ? ' No iPhone, use o ZIP, como explicado acima.' : ''}`)
+    else if (!fresh.length) setNotice(listed ? 'Estes arquivos já estão na lista.' : 'Nenhum documento aceito nesta seleção. O app aceita fotos, PDF, Word e Excel.')
+    else if (fresh.every((r) => !r.include)) setNotice('Estes arquivos parecem já estar no app, por isso vieram desmarcados. Marque os que quiser importar de novo.')
   }
 
   const set = (key: string, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p, error: p.error ?? '' } : r)))
@@ -78,7 +100,7 @@ export function Import({ data, load }: { data: All; load: () => Promise<void> })
 
   async function run() {
     if (used.some((f) => !f.name.trim())) return setError('Dê um nome a cada pasta nova.')
-    setError(''); setSaved(0); setProgress({ done: 0, total: active.length })
+    setError(''); setNotice(''); setSaved(0); setProgress({ done: 0, total: active.length })
     let ok = 0
     const done = new Set<string>()
     for (const [i, r] of active.entries()) {
@@ -100,7 +122,7 @@ export function Import({ data, load }: { data: All; load: () => Promise<void> })
         ok++; done.add(r.key)
       } catch (e) {
         const x = e as ApiError
-        set(r.key, { error: x.message })
+        set(r.key, { error: e instanceof ApiError ? x.message : 'Não foi possível ler este arquivo. Se estiver no iCloud, abra o app Arquivos e baixe-o primeiro.' })
         // Sem internet ou sem sessão, os próximos falhariam igual.
         if (x.status === 0 || x.status === 401) { setError(`${x.message} O que já foi enviado está salvo; o resto continua na lista.`); break }
       }
@@ -119,10 +141,13 @@ export function Import({ data, load }: { data: All; load: () => Promise<void> })
       <Link to="/" className="back">Início</Link>
       <h1>Importar vários arquivos</h1>
       <p>O app sugere a pasta e o documento pelo nome de cada arquivo. Nada é salvo antes de você conferir.</p>
+      {IPHONE && <p>No iPhone, o jeito mais seguro de trazer uma pasta é em ZIP: no app Arquivos, segure o dedo na pasta e toque em <strong>Comprimir</strong>. Depois, toque em “Escolher arquivos ou ZIP” e escolha o arquivo .zip.</p>}
       <div className="row">
-        <label className={`button ${busy ? 'busy' : ''}`}>Escolher arquivos<input className="sr" type="file" multiple disabled={busy} accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" onChange={(e) => { add(e.target.files); e.target.value = '' }} /></label>
-        {hasDir && <label className={`button ${busy ? 'busy' : ''}`}>Escolher uma pasta<input ref={dirInput} className="sr" type="file" multiple disabled={busy} onChange={(e) => { add(e.target.files); e.target.value = '' }} /></label>}
+        <label className={`button ${busy || reading ? 'busy' : ''}`}>Escolher arquivos ou ZIP<input className="sr" type="file" multiple disabled={busy || reading} accept="image/*,application/pdf,.zip,application/zip,.doc,.docx,.xls,.xlsx" onChange={(e) => choose(e.target)} /></label>
+        {hasDir && <label className={`button ${busy || reading ? 'busy' : ''}`}>Escolher uma pasta<input ref={dirInput} className="sr" type="file" multiple disabled={busy || reading} onChange={(e) => choose(e.target)} /></label>}
       </div>
+      {reading && <p className="info" role="status">Lendo os arquivos…</p>}
+      {notice && <p className="info" role="status">{notice}</p>}
       {saved > 0 && <p className="info" role="status">{saved === 1 ? '1 arquivo importado.' : `${saved} arquivos importados.`} {!rows.length && <Link to="/">Ver no início</Link>}</p>}
       {skipped.length > 0 && <details><summary>{skipped.length === 1 ? '1 arquivo ficou de fora' : `${skipped.length} arquivos ficaram de fora`}</summary><ul>{skipped.map((s) => <li key={s} className="muted">{s}</li>)}</ul></details>}
 
